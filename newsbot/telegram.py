@@ -13,6 +13,7 @@ from getpass import getpass
 import requests
 
 from . import review
+from .alert_match import group_previous_alert
 from .archive import archive_step
 from .bot import LABELS, poll, translation_step
 from .core import KST, render
@@ -376,14 +377,17 @@ class Telegram:
             "select * from items where urgent and state in ('ready','retry') and due<=? order by id limit 1",
             (int(time.time()),),
         ).fetchone()
-        if row and not row["ko"] and json.loads(row["data"])["lang"] != "ko":
+        if not row:
+            return
+        if not row["ko"] and json.loads(row["data"])["lang"] != "ko":
             with self.store.db:
                 self.store.db.execute(
                     "update items set state='translate',attempt=0,due=0 where id=?",
                     (row["id"],),
                 )
             return
-        if row:
+        channel = row["channel"] or self.channel(row)
+        if not group_previous_alert(self.store, row, channel):
             await deliver(self.store, row, self, compact=True)
 
     async def run(self):

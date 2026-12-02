@@ -12,6 +12,8 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
+from .alert_match import terms as alert_terms
+
 KST = ZoneInfo("Asia/Seoul")
 
 
@@ -200,6 +202,7 @@ class Store:
                 prev = self.item(found[0])
                 break
         urgent = breaking(s, item)
+        collect_all = self.cfg["settings"].get("collect_all", False)
         data = dict(
             asdict(item),
             lang=s["lang"],
@@ -216,12 +219,17 @@ class Store:
                 re.I,
             )
             old_title = prior.get("headline", prior["title"])
+            same_alert = collect_all and prev["urgent"] and prev["source"] == s["id"]
+            same_title = old_title == item.title or (
+                same_alert and alert_terms(old_title) == alert_terms(item.title)
+            )
             detail_change = (
                 prev["source"] == s["id"]
                 and prior.get("detail")
                 and item.detail
                 and prior["detail"] != item.detail
-                and old_title == item.title
+                and same_title
+                and (not same_alert or alert_terms(prior["detail"]) != alert_terms(item.detail))
             )
             if detail_change:
                 data["headline"] = item.title
@@ -230,7 +238,7 @@ class Store:
                 not detail_change
                 and not distinct_post
                 and (
-                    old_title == item.title
+                    same_title
                     or (
                         prev["source"] != s["id"]
                         and not update
@@ -266,7 +274,6 @@ class Store:
             if urgent
             else "candidate"
         )
-        collect_all = self.cfg["settings"].get("collect_all", False)
         if collect_all and state == "candidate":
             state = "ready" if s["lang"] == "ko" else "translate"
             data["all_sources"] = True
@@ -337,9 +344,6 @@ class Store:
             ),
         ).lastrowid
         if replaced:
-            self.db.execute(
-                "update items set related=null where id=? and related=?", (n, replaced)
-            )
             self.replace_representative(replaced, n)
         if representative:
             self.queue_source_edit(representative["id"])
@@ -398,6 +402,9 @@ class Store:
         )
 
     def replace_representative(self, old, new):
+        self.db.execute(
+            "update items set related=null where id=? and related=?", (new, old)
+        )
         self.db.execute(
             "update items set state='duplicate',related=? where id=?", (new, old)
         )
@@ -643,8 +650,11 @@ def render(store, r, *, compact=False):
 
     if r["previous"]:
         old = store.item(r["previous"])
+        shown = old
+        if old["state"] == "duplicate" and old["related"]:
+            shown = store.item(old["related"])
         lines.append(
-            f"갱신 {reference(old)} · 이전: "
+            f"갱신 {reference(shown)} · 이전: "
             + (
                 json.loads(old["data"]).get("detail")
                 if d.get("headline")
